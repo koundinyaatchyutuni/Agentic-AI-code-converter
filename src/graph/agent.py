@@ -23,6 +23,7 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 SRC_DIR = Path(__file__).resolve().parent.parent          # .../src
 PROMPTS_DIR = SRC_DIR / "prompts"
+INPUT_DIR = SRC_DIR / "original_code"  # where the Hive SQL files are stored
 OUTPUT_DIR = SRC_DIR / "converted_code"
 PROMPT_FILE = "hive_to_bq.md"
 OUTPUT_SUFFIX = "_converted_bq.sql"
@@ -45,7 +46,7 @@ def strip_code_fences(llm_output: str) -> str:
     return match.group(1).strip() if match else llm_output.strip()
 
 
-def     build_init                          ial_state(file_name: str) -> ConverterState:
+def build_initial_state(file_name: str) -> ConverterState:
     """Create the starting state for one conversion run."""
     return ConverterState(
         file_name=file_name,
@@ -68,7 +69,6 @@ class ConverterAgent:
     def __init__(self) -> None:
         self.llm = GeminiModel()  # must be a LangChain chat model
         system_rules = load_prompt(PROMPT_FILE)
-
         # Rules go in as a SystemMessage so braces in the .md are NOT parsed
         # as template variables. Only the human message has a placeholder.
         self.prompt = ChatPromptTemplate.from_messages([
@@ -76,13 +76,12 @@ class ConverterAgent:
             ("human", "Convert the following Hive SQL to BigQuery:\n\n{hive_sql}"),
         ])
         self.conversion_chain = self.prompt | self.llm | StrOutputParser()
-
     # ------------------------------------------------------------------
     # Nodes
     # ------------------------------------------------------------------
     def read_file(self, state: ConverterState) -> dict:
         """Read the Hive SQL file named in the state."""
-        input_path = Path(state["file_name"])
+        input_path = INPUT_DIR / state["file_name"]
         if not input_path.exists():
             logger.error("Input file not found: %s", input_path)
             return {"status": "file_not_found",
