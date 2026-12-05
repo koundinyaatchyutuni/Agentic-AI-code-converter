@@ -5,18 +5,19 @@ returns a dict containing only the fields it changed. LangGraph merges those
 updates into the shared state, so nodes never mutate state directly.
 """
 
-import logging
 import re
+import time
 from pathlib import Path
 
 from langchain_core.messages import SystemMessage
 from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
-from ..modle.llm import GeminiModel
-from .state import ConverterState
+from modle.llm import GeminiModel
+from graph.state import ConverterState
+from logger import get_logger, log_state, log_step
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -35,9 +36,13 @@ CODE_FENCE_PATTERN = re.compile(r"```(?:sql)?\s*(.*?)```", re.DOTALL | re.IGNORE
 def load_prompt(prompt_name: str) -> str:
     """Read a prompt file from src/prompts."""
     prompt_path = PROMPTS_DIR / prompt_name
+    logger.debug("Loading prompt from %s", prompt_path)
     if not prompt_path.exists():
+        logger.error("Prompt file not found: %s", prompt_path)
         raise FileNotFoundError(f"Prompt file not found: {prompt_path}")
-    return prompt_path.read_text(encoding="utf-8")
+    content = prompt_path.read_text(encoding="utf-8")
+    logger.info("Loaded prompt %s (%d chars)", prompt_name, len(content))
+    return content
 
 
 def strip_code_fences(llm_output: str) -> str:
@@ -59,6 +64,12 @@ def build_initial_state(file_name: str) -> ConverterState:
     )
 
 
+def _finalize_step(step_name: str, state: ConverterState, updates: dict) -> dict:
+    """Log the merged state after a node finishes and return its updates."""
+    log_state(logger, step_name, {**state, **updates})
+    return updates
+
+
 class ConverterAgent:
     """Agent responsible for converting Hive SQL to BigQuery SQL.
 
@@ -67,7 +78,8 @@ class ConverterAgent:
     """
 
     def __init__(self) -> None:
-        self.llm = GeminiModel()  # must be a LangChain chat model
+        logger.info("Initializing ConverterAgent (prompt=%s, max_retries=%d)", PROMPT_FILE, MAX_RETRIES)
+        self.llm = GeminiModel().get_model()  # must be a LangChain chat model
         system_rules = load_prompt(PROMPT_FILE)
         # Rules go in as a SystemMessage so braces in the .md are NOT parsed
         # as template variables. Only the human message has a placeholder.
@@ -76,65 +88,123 @@ class ConverterAgent:
             ("human", "Convert the following Hive SQL to BigQuery:\n\n{hive_sql}"),
         ])
         self.conversion_chain = self.prompt | self.llm | StrOutputParser()
+        logger.info("ConverterAgent initialized successfully")
+
     # ------------------------------------------------------------------
     # Nodes
     # ------------------------------------------------------------------
     def read_file(self, state: ConverterState) -> dict:
         """Read the Hive SQL file named in the state."""
+        log_step(logger, "read_code", f"reading {state['file_name']}")
         input_path = INPUT_DIR / state["file_name"]
         if not input_path.exists():
             logger.error("Input file not found: %s", input_path)
-            return {"status": "file_not_found",
-                    "validation_error": f"File not found: {input_path}"}
+            return _finalize_step(
+                "read_code",
+                state,
+                {"status": "file_not_found", "validation_error": f"File not found: {input_path}"},
+            )
 
         original_sql = input_path.read_text(encoding="utf-8")
         logger.info("Read %d characters from %s", len(original_sql), input_path)
-        return {"original_sql": original_sql, "status": "file_read"}
+        return _finalize_step(
+            "read_code",
+            state,
+            {"original_sql": original_sql, "status": "file_read"},
+        )
 
     def convert(self, state: ConverterState) -> dict:
         """Convert the Hive SQL in the state to BigQuery SQL."""
+        log_step(
+            logger,
+            "convert_code",
+            f"file={state['file_name']}, retry_count={state['retry_count']}",
+        )
+        start = time.perf_counter()
         try:
+            logger.info(
+                "Invoking LLM conversion chain (%d input chars)",
+                len(state["original_sql"]),
+            )
             llm_output = self.conversion_chain.invoke(
                 {"hive_sql": state["original_sql"]}
             )
-            return {
-                "converted_sql": strip_code_fences(llm_output),
+            converted_sql = strip_code_fences(llm_output)
+            elapsed = time.perf_counter() - start
+            logger.info(
+                "Conversion succeeded in %.2fs (%d output chars)",
+                elapsed,
+                len(converted_sql),
+            )
+            logger.debug("Raw LLM output length: %d chars", len(llm_output))
+            updates = {
+                "converted_sql": converted_sql,
                 "status": "conversion_successful",
             }
         except Exception as exc:  # LLM/network errors should not crash the graph
-            logger.exception("Conversion failed")
-            return {"status": "conversion_failed", "validation_error": str(exc)}
+            elapsed = time.perf_counter() - start
+            logger.exception("Conversion failed after %.2fs", elapsed)
+            updates = {"status": "conversion_failed", "validation_error": str(exc)}
+
+        return _finalize_step("convert_code", state, updates)
 
     def validate(self, state: ConverterState) -> dict:
         """Validate the converted SQL.
 
         TODO: replace with real checks, e.g. a BigQuery dry run or sqlglot parse.
         """
+        log_step(logger, "validate_code", f"file={state['file_name']}")
         converted_sql = state["converted_sql"]
         if not converted_sql.strip():
-            return {"is_valid": False, "status": "validation_failed",
-                    "validation_error": "Converted SQL is empty"}
+            error_msg = "Converted SQL is empty"
+            logger.warning("Validation failed: %s", error_msg)
+            return _finalize_step(
+                "validate_code",
+                state,
+                {
+                    "is_valid": False,
+                    "status": "validation_failed",
+                    "validation_error": error_msg,
+                },
+            )
 
-        return {"is_valid": True, "status": "validated", "validation_error": None}
+        logger.info("Validation passed (%d chars)", len(converted_sql))
+        return _finalize_step(
+            "validate_code",
+            state,
+            {"is_valid": True, "status": "validated", "validation_error": None},
+        )
 
     def retry(self, state: ConverterState) -> dict:
         """Prepare for another conversion attempt."""
         retry_count = state["retry_count"] + 1
+        log_step(logger, "retry", f"attempt {retry_count} of {MAX_RETRIES}")
         logger.warning("Retrying conversion (attempt %d of %d)", retry_count, MAX_RETRIES)
-        return {"retry_count": retry_count, "status": "retrying"}
+        return _finalize_step(
+            "retry",
+            state,
+            {"retry_count": retry_count, "status": "retrying"},
+        )
 
     def write_file(self, state: ConverterState) -> dict:
         """Write the converted SQL to src/converted_code/."""
+        log_step(logger, "write_code", f"writing output for {state['file_name']}")
         output_name = Path(state["file_name"]).stem + OUTPUT_SUFFIX
         output_path = OUTPUT_DIR / output_name
         try:
             OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
             output_path.write_text(state["converted_sql"], encoding="utf-8")
-            logger.info("Wrote converted SQL to %s", output_path)
-            return {"status": "completed"}
+            logger.info(
+                "Wrote converted SQL to %s (%d chars)",
+                output_path,
+                len(state["converted_sql"]),
+            )
+            updates = {"status": "completed"}
         except OSError as exc:
             logger.exception("Failed to write output file")
-            return {"status": "write_failed", "validation_error": str(exc)}
+            updates = {"status": "write_failed", "validation_error": str(exc)}
+
+        return _finalize_step("write_code", state, updates)
 
     # ------------------------------------------------------------------
     # Routing (use with graph.add_conditional_edges)
@@ -143,7 +213,17 @@ class ConverterAgent:
     def route_after_validation(state: ConverterState) -> str:
         """Decide the next node after validation."""
         if state["is_valid"]:
-            return "write_file"
-        if state["retry_count"] < MAX_RETRIES:
-            return "retry"
-        return "end"
+            route = "write_file"
+        elif state["retry_count"] < MAX_RETRIES:
+            route = "retry"
+        else:
+            route = "failed"
+
+        logger.info(
+            "Routing after validation -> %s (is_valid=%s, retry_count=%d/%d)",
+            route,
+            state["is_valid"],
+            state["retry_count"],
+            MAX_RETRIES,
+        )
+        return route

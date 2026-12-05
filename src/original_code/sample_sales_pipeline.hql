@@ -1,19 +1,7 @@
--- =====================================================================
--- sample_sales_pipeline.hql
--- Medium-complexity HiveQL test file for HQL -> BigQuery conversion
--- Covers: DDL with partitions/ORC, dynamic partition insert, CTEs,
---         window functions, LATERAL VIEW explode, JSON parsing,
---         Hive date functions, NVL, collect_set, DISTRIBUTE/SORT BY
--- =====================================================================
-
 SET hive.exec.dynamic.partition = true;
 SET hive.exec.dynamic.partition.mode = nonstrict;
 SET hive.exec.parallel = true;
 
-
--- ---------------------------------------------------------------------
--- Query 1: Create a partitioned, ORC-backed summary table
--- ---------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS sales_dw.daily_customer_summary (
     customer_id        BIGINT,
     customer_name      STRING,
@@ -28,11 +16,6 @@ PARTITIONED BY (order_date STRING)
 STORED AS ORC
 TBLPROPERTIES ('orc.compress' = 'SNAPPY');
 
-
--- ---------------------------------------------------------------------
--- Query 2: Dynamic partition insert with joins, JSON parsing,
---          date functions and collect_set
--- ---------------------------------------------------------------------
 INSERT OVERWRITE TABLE sales_dw.daily_customer_summary PARTITION (order_date)
 SELECT
     o.customer_id,
@@ -56,10 +39,6 @@ GROUP BY
     from_unixtime(o.order_epoch, 'yyyy-MM-dd')
 DISTRIBUTE BY order_date;
 
-
--- ---------------------------------------------------------------------
--- Query 3: CTEs + window functions (ranking, running totals, LAG)
--- ---------------------------------------------------------------------
 WITH customer_daily AS (
     SELECT
         customer_id,
@@ -106,10 +85,6 @@ FROM ranked
 WHERE daily_rank <= 10
 SORT BY order_date, daily_rank;
 
-
--- ---------------------------------------------------------------------
--- Query 4: LATERAL VIEW explode, regexp, concat_ws, HAVING
--- ---------------------------------------------------------------------
 SELECT
     category,
     regexp_extract(lower(category), '^([a-z]+)', 1)               AS category_root,

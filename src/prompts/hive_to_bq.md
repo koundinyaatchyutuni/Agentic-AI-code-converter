@@ -94,8 +94,3 @@ You are a senior data engineer converting SQL from **{{SOURCE_DIALECT}}** to **{
 2. **Change Log** — table: `Line/Object | Source | Target | Reason`.
 3. **Manual Review Items** — every `TODO(REVIEW)`, with the risk and a suggested fix.
 4. **Assumptions** — e.g. timezone, project/dataset names.
-
-## Input
-```sql
-{{SOURCE_SQL}}
-```
