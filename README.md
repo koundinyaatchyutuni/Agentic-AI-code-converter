@@ -65,6 +65,7 @@ Defined in [`src/graph/state.py`](src/graph/state.py), the state flows through e
 Agentic-AI-code-converter/
 ├── .gitignore
 ├── README.md
+├── requirements.txt
 ├── logs/                                       # Generated timestamped .txt run logs (gitignored)
 └── src/
     ├── main.py                                 # Entrypoint: initializes logging, builds & invokes LangGraph
@@ -127,7 +128,7 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
    ```powershell
    python -m venv codeConverterVENV
    .\codeConverterVENV\Scripts\Activate.ps1
-   pip install langgraph langchain-core langchain-google-genai python-dotenv
+   pip install -r requirements.txt
    ```
 
 2. **Configure environment variables** in `.env` at the project root:
