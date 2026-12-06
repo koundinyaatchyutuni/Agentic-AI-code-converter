@@ -1,3 +1,5 @@
 codeConverterVENV
 .env
 logs
+.agents
+skills-lock.json

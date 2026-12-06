@@ -3,7 +3,7 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from dotenv import load_dotenv
 import os
 
-from logger import get_logger
+from utils.logger import get_logger
 
 load_dotenv()
 logger = get_logger(__name__)

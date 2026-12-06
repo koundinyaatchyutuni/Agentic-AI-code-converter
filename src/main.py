@@ -4,7 +4,7 @@ from langgraph.graph import END, START, StateGraph
 
 from graph.graph import ConverterAgent, build_initial_state
 from graph.state import ConverterState
-from logger import close_logger, get_logger, log_state, setup_logger
+from utils.logger import close_logger, get_logger, log_state, setup_logger
 
 
 def build_graph(agent: ConverterAgent):

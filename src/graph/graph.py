@@ -15,8 +15,8 @@ from langchain_core.prompts import ChatPromptTemplate
 
 from modle.llm import GeminiModel
 from graph.state import ConverterState
-from logger import get_logger, log_state, log_step
-from validator import validate_hive_to_bq
+from utils.logger import get_logger, log_state, log_step
+from utils.validator import validate_hive_to_bq
 
 logger = get_logger(__name__)
 
