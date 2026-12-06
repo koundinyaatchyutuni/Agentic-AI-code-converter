@@ -27,14 +27,11 @@ flowchart LR
     R --> C["convert_code<br/>(ConverterAgent.convert)"]
     C --> V["validate_code<br/>(ConverterAgent.validate)"]
     V -->|"is_valid == True (write_file)"| W["write_code<br/>(ConverterAgent.write_file)"]
-    V -->|"retry_count < MAX_RETRIES (retry)"| C
+    V -->|"retry_count < MAX_RETRIES (retry)"| RT["retry<br/>(ConverterAgent.retry)"]
+    RT --> C
     V -->|"max retries reached (failed)"| E(["END"])
     W --> E
-
-    RT["retry<br/>(ConverterAgent.retry)"]
 ```
-
-> **Note:** `ConverterAgent.retry` is registered on the graph to increment `retry_count` and update `status` to `"retrying"`, while `validate_code` currently routes `"retry"` directly to `convert_code` and also carries a direct `validate_code -> write_code` edge in [`src/main.py`](src/main.py).
 
 ### Shared State (`ConverterState`)
 
@@ -70,6 +67,7 @@ Agentic-AI-code-converter/
 └── src/
     ├── main.py                                 # Entrypoint: initializes logging, builds & invokes LangGraph
     ├── logger.py                               # Centralized terminal + .txt file logger & state formatters
+    ├── validator.py                            # Hive-to-BigQuery SQL validator (leakage, arity, DDL & optional sqlglot)
     ├── graph/
     │   ├── state.py                            # ConverterState TypedDict schema
     │   └── graph.py                            # ConverterAgent nodes, prompt loader, fence stripper & router
@@ -90,6 +88,7 @@ Agentic-AI-code-converter/
 |---|---|
 | [`src/main.py`](src/main.py) | Application entrypoint. Initializes run logging (`setup_logger`), creates the initial `ConverterState`, instantiates `ConverterAgent`, compiles the `StateGraph`, invokes the workflow, logs final state, and guarantees log flushing in a `finally` block. |
 | [`src/logger.py`](src/logger.py) | Centralized logging utility (`setup_logger`, `get_logger`, `log_step`, `log_state`, `format_state`, `close_logger`). Formats concise state snapshots for the terminal and full state dumps for `logs/*.txt`. |
+| [`src/validator.py`](src/validator.py) | Multi-layer SQL validator (`validate_hive_to_bq`) checking lexical balance, leftover HiveQL syntax/functions, BigQuery dialect rules, function arities, DDL types/partitioning, transaction pairing, completeness, and optional `sqlglot` AST parsing. |
 | [`src/graph/state.py`](src/graph/state.py) | Defines the `ConverterState` `TypedDict` contract shared across all LangGraph nodes. |
 | [`src/graph/graph.py`](src/graph/graph.py) | Implements `ConverterAgent` (`read_file`, `convert`, `validate`, `retry`, `write_file`, `route_after_validation`) plus helpers (`load_prompt`, `strip_code_fences`, `build_initial_state`, `_finalize_step`). Uses `SystemMessage` so template braces in the Markdown prompt are not interpreted as placeholders. |
 | [`src/modle/llm.py`](src/modle/llm.py) | Loads `.env` via `python-dotenv`, validates `GEMINI_API_KEY`, and initializes `ChatGoogleGenerativeAI` (`model="gemini-4-hydrogen"`, `temperature=0`, `max_retries=2`). |
@@ -169,7 +168,6 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
 
 ## Roadmap & Next Improvements
 
-- **SQL Validation Engine**: Replace the non-empty SQL check in `ConverterAgent.validate` with AST validation (e.g., `sqlglot` BigQuery dialect parsing) and/or BigQuery dry-run API verification.
-- **Self-Healing Retry Loop**: Route `validate_code` retries through the `retry` node (removing the unconditional `validate_code -> write_code` edge) and feed `validation_error` back into the LLM prompt on retries.
+- **BigQuery Dry-Run Integration**: Extend `src/validator.py` with optional BigQuery `QueryJobConfig(dry_run=True)` execution against a target GCP project alongside the static and `sqlglot` checks.
 - **CLI & Batch Mode**: Add `argparse` support to `src/main.py` for passing target files, directories, and source/target dialect pairs dynamically.
-- **Automated Test Suite**: Add `pytest` coverage for node transitions, fence stripping, prompt loading, and logging.
+- **Automated Test Suite**: Add `pytest` coverage for node transitions, validation rules, fence stripping, prompt loading, and logging.

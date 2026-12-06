@@ -18,21 +18,21 @@ def build_graph(agent: ConverterAgent):
     builder.add_edge(START, "read_code")
     builder.add_edge("read_code", "convert_code")
     builder.add_edge("convert_code", "validate_code")
-    builder.add_edge("validate_code", "write_code")
+    builder.add_edge("retry", "convert_code")
     builder.add_edge("write_code", END)
     builder.add_conditional_edges(
         "validate_code",
         agent.route_after_validation,
         {
             "write_file": "write_code",
-            "retry": "convert_code",
+            "retry": "retry",
             "failed": END,
         },
     )
     return builder.compile()
 
 
-def main(file_name: str = "sample_sales_pipeline.hql") -> ConverterState:
+def main(file_name: str = "complex_ecommerce_customer_analytics.hql") -> ConverterState:
     """Run the Hive-to-BigQuery conversion pipeline with full logging."""
     log_path = setup_logger(run_name=Path(file_name).stem)
     logger = get_logger("main")

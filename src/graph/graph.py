@@ -16,6 +16,7 @@ from langchain_core.prompts import ChatPromptTemplate
 from modle.llm import GeminiModel
 from graph.state import ConverterState
 from logger import get_logger, log_state, log_step
+from validator import validate_hive_to_bq
 
 logger = get_logger(__name__)
 
@@ -85,7 +86,10 @@ class ConverterAgent:
         # as template variables. Only the human message has a placeholder.
         self.prompt = ChatPromptTemplate.from_messages([
             SystemMessage(content=system_rules),
-            ("human", "Convert the following Hive SQL to BigQuery:\n\n{hive_sql}"),
+            (
+                "human",
+                "Convert the following Hive SQL to BigQuery:{retry_context}\n\n{hive_sql}",
+            ),
         ])
         self.conversion_chain = self.prompt | self.llm | StrOutputParser()
         logger.info("ConverterAgent initialized successfully")
@@ -122,12 +126,20 @@ class ConverterAgent:
         )
         start = time.perf_counter()
         try:
+            retry_context = ""
+            if state.get("retry_count", 0) > 0 and state.get("validation_error"):
+                retry_context = (
+                    "\n\nPrevious conversion attempt failed validation with these errors:\n"
+                    f"{state['validation_error']}\n\n"
+                    "Fix every error above and return the complete corrected BigQuery SQL."
+                )
+
             logger.info(
                 "Invoking LLM conversion chain (%d input chars)",
                 len(state["original_sql"]),
             )
             llm_output = self.conversion_chain.invoke(
-                {"hive_sql": state["original_sql"]}
+                {"hive_sql": state["original_sql"], "retry_context": retry_context}
             )
             converted_sql = strip_code_fences(llm_output)
             elapsed = time.perf_counter() - start
@@ -149,15 +161,19 @@ class ConverterAgent:
         return _finalize_step("convert_code", state, updates)
 
     def validate(self, state: ConverterState) -> dict:
-        """Validate the converted SQL.
-
-        TODO: replace with real checks, e.g. a BigQuery dry run or sqlglot parse.
-        """
+        """Validate the converted BigQuery SQL against Hive leakage and dialect rules."""
         log_step(logger, "validate_code", f"file={state['file_name']}")
-        converted_sql = state["converted_sql"]
-        if not converted_sql.strip():
-            error_msg = "Converted SQL is empty"
-            logger.warning("Validation failed: %s", error_msg)
+        result = validate_hive_to_bq(state["original_sql"], state["converted_sql"])
+        for warning in result.warnings:
+            logger.warning("Validation warning: %s", warning)
+
+        if not result.is_valid:
+            error_msg = result.summary()
+            logger.warning(
+                "Validation failed with %d error(s): %s",
+                len(result.errors),
+                error_msg,
+            )
             return _finalize_step(
                 "validate_code",
                 state,
@@ -168,7 +184,11 @@ class ConverterAgent:
                 },
             )
 
-        logger.info("Validation passed (%d chars)", len(converted_sql))
+        logger.info(
+            "Validation passed (%d chars, %d warning(s))",
+            len(state["converted_sql"]),
+            len(result.warnings),
+        )
         return _finalize_step(
             "validate_code",
             state,
