@@ -121,9 +121,9 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
   - `langchain-google-genai`
   - `python-dotenv`
 
-### Setup & Run
+### Setup
 
-1. **Create and activate a virtual environment** (or use your existing environment):
+1. **Create and activate a virtual environment** and install dependencies:
    ```powershell
    python -m venv codeConverterVENV
    .\codeConverterVENV\Scripts\Activate.ps1
@@ -135,43 +135,97 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
    GEMINI_API_KEY=your_gemini_api_key_here
    ```
 
-3. **Place input `.hql` files** in `src/original_code/` and run the pipeline:
-   ```powershell
-   .\codeConverterVENV\Scripts\python.exe src\main.py
-   ```
-   With no arguments every `*.hql` file in `src/original_code/` is converted, 4 files in parallel. To pick files:
-   ```powershell
-   # specific files
-   .\codeConverterVENV\Scripts\python.exe src\main.py a.hql b.hql c.hql d.hql e.hql
-   # names listed in a text file (one per line, '#' for comments)
-   .\codeConverterVENV\Scripts\python.exe src\main.py --list files_to_convert.txt
-   # change parallelism (lower it if you hit Gemini rate limits)
-   .\codeConverterVENV\Scripts\python.exe src\main.py --workers 8
-   ```
-   Missing or duplicate names are skipped with a warning. A failing file never stops the rest of the batch, and a summary table is logged at the end.
+3. **Place input `.hql` files** in `src/original_code/`.
 
-4. **Inspect outputs**:
-   - Converted BigQuery SQL: `src/converted_code/<filename>_converted_bq.sql`
-   - Execution log: `logs/batch_YYYYMMDD_HHMMSS.txt` (one per run; each line is tagged with the file it belongs to)
+---
+
+## How to Run
+
+Run every command from the **project root** (`Agentic-AI-code-converter/`) with the virtual environment's Python. File names are always relative to `src/original_code/`.
+
+### 1. Convert every `.hql` file in `src/original_code/`
+
+```powershell
+.\codeConverterVENV\Scripts\python.exe src\main.py
+```
+
+### 2. Convert specific files
+
+Pass one or more file names:
+
+```powershell
+.\codeConverterVENV\Scripts\python.exe src\main.py customer_dim_scd2_merge.hql finance_revenue_cube.hql
+```
+
+### 3. Convert the files listed in a text file (recommended for bulk runs)
+
+Edit [`files_to_convert.txt`](files_to_convert.txt), one file name per line. Blank lines and anything after `#` are ignored:
+
+```text
+# Batch for this run
+customer_dim_scd2_merge.hql
+iot_sensor_multi_insert.hql
+finance_revenue_cube.hql
+hr_employee_skills_explode.hql
+# web_clickstream_sessionization.hql   <- skipped
+```
+
+Then run:
+
+```powershell
+.\codeConverterVENV\Scripts\python.exe src\main.py --list files_to_convert.txt
+```
+
+### Command-line options
+
+| Option | Default | Description |
+|---|---|---|
+| `files` (positional) | – | File names to convert. Takes priority over `--list` and `--pattern`. |
+| `-l`, `--list FILE` | – | Text file with one input file name per line. |
+| `-p`, `--pattern GLOB` | `*.hql` | Glob used to scan `src/original_code/` when no files or list are given. |
+| `-w`, `--workers N` | `4` | Number of files converted in parallel. Lower it if you hit Gemini rate limits. |
+| `-h`, `--help` | – | Show usage. |
+
+How files are chosen: **command-line names → `--list` file → scan with `--pattern`**. Missing or duplicate names are skipped with a warning and do not stop the run.
+
+### Outputs
+
+- **Converted SQL**: `src/converted_code/<file_stem>_converted_bq.sql`, written only when validation passes.
+- **Run log**: `src/logs/batch_YYYYMMDD_HHMMSS.txt`, one file per run. It holds the full untruncated state dumps and debug traces. Each line is tagged with the file it belongs to, so lines from files running in parallel can be told apart.
+- **Batch summary**: printed at the end of every run, with a per-file status (`completed`, `validation_failed`, `file_not_found`, `crashed`, …).
+
+Each file follows the graph independently. It is read, converted, and validated, and on failure it is retried up to 3 times with the validation errors sent back to the LLM. A file that still fails is reported in the summary; the rest of the batch continues.
+
+### After a run
+
+Search the converted files for `-- TODO(REVIEW):`. These comments mark spots where BigQuery behaves differently from Hive and a person should confirm the choice, such as `MAP` columns or unsupported statements like `ADD JAR`. Also replace the `{{project}}` placeholders with your GCP project ID.
+
+### Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `ModuleNotFoundError: No module named 'langgraph'` | You're using the system Python. Use `.\codeConverterVENV\Scripts\python.exe`, or activate the venv first. |
+| `GEMINI_API_KEY not found in environment` | Add the key to `.env` in the project root. |
+| `Prompt file not found: ...hive_to_bq.md` | Restore `src/prompts/hive_to_bq.md` (`git restore src/prompts/hive_to_bq.md`). |
+| `No input files to process` | Check the names against `src/original_code/` and look for the `Skipping ...` warnings above it. |
+| 429 / rate-limit errors | Re-run with a lower `--workers`, e.g. `--workers 2`. |
 
 ### Example Terminal Log Output
 
 ```text
-15:58:22 | INFO     | agentic_converter | Logging initialized. Writing run log to ...\logs\sample_sales_pipeline_20261205_155822.txt
-15:58:22 | INFO     | main | Starting conversion pipeline for 'sample_sales_pipeline.hql'
-15:58:22 | INFO     | graph.graph | ========== STEP RUNNING: read_code - reading sample_sales_pipeline.hql ==========
-15:58:22 | INFO     | graph.graph | Read 3994 characters from F:\Agentic-AI-code-converter\src\original_code\sample_sales_pipeline.hql
-15:58:22 | INFO     | graph.graph | [STATE @ read_code]
-  file_name        : sample_sales_pipeline.hql
-  original_sql     : <103 lines, 3994 chars> SET hive.exec.dynamic.partition = true; ...
-  converted_sql    : ""
-  validation_error : None
-  retry_count      : 0
-  is_valid         : False
-  status           : file_read
-15:58:22 | INFO     | graph.graph | ========== STEP RUNNING: convert_code - file=sample_sales_pipeline.hql, retry_count=0 ==========
+15:38:57 | INFO     | MainThread | utils.input_files | Read 3 file name(s) from files_to_convert.txt
+15:38:57 | INFO     | MainThread | main | Graph compiled; converting 3 file(s) with 3 worker(s)
+15:38:59 | INFO     | inventory_snapshot_reconciliation | graph.graph | ========== STEP RUNNING: read_code - reading inventory_snapshot_reconciliation.hql ==========
 ...
-15:58:22 | INFO     | main | Pipeline completed (status=completed, log_file=...\logs\sample_sales_pipeline_20261205_155822.txt)
+15:40:02 | INFO     | inventory_snapshot_reconciliation | graph.graph | Conversion succeeded in 62.70s (4053 output chars)
+15:40:02 | WARNING  | inventory_snapshot_reconciliation | graph.graph | Validation warning: 2 TODO(REVIEW) item(s) flagged for manual review
+15:40:02 | INFO     | inventory_snapshot_reconciliation | graph.graph | Routing after validation -> write_file (is_valid=True, retry_count=0/3)
+...
+15:42:30 | INFO     | MainThread | main | [BATCH SUMMARY]
+  inventory_snapshot_reconciliation.hql : completed
+  marketing_campaign_attribution.hql    : completed
+  web_clickstream_sessionization.hql    : completed
+15:42:30 | INFO     | MainThread | main | Batch finished in 212.59s: 3 succeeded, 0 failed
 ```
 
 ---
@@ -179,5 +233,5 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
 ## Roadmap & Next Improvements
 
 - **BigQuery Dry-Run Integration**: Extend `src/validator.py` with optional BigQuery `QueryJobConfig(dry_run=True)` execution against a target GCP project alongside the static and `sqlglot` checks.
-- **CLI & Batch Mode**: Add `argparse` support to `src/main.py` for passing target files, directories, and source/target dialect pairs dynamically.
+- **Source/Target Dialect Selection**: Extend the CLI (`--list`, `--workers` already supported) with flags for other source/target dialect pairs and custom input/output directories.
 - **Automated Test Suite**: Add `pytest` coverage for node transitions, validation rules, fence stripping, prompt loading, and logging.
