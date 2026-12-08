@@ -10,7 +10,7 @@ Instead of naive text replacement, the system orchestrates file ingestion, rule-
 
 - **Stateful Agentic Workflow (`LangGraph`)**: Modeled as a `StateGraph` backed by a strongly typed `ConverterState` (`TypedDict`). Every node is pure with respect to state ownership—receiving the current state and returning only partial updates merged by LangGraph.
 - **Semantic-Preserving SQL Prompt Engineering**: Driven by a comprehensive dialect specification ([`src/prompts/hive_to_bq.md`](src/prompts/hive_to_bq.md)) enforcing BigQuery-safe semantics (`SAFE_CAST`, `SAFE_DIVIDE`, `IFNULL`, `ARRAY_AGG(... IGNORE NULLS)`, `UNNEST`, transactional `DELETE`/`INSERT` for `INSERT OVERWRITE`, and `-- CONVERTED:` / `-- TODO(REVIEW):` audit comments).
-- **Composable LCEL Chain**: Combines a `SystemMessage` rulebook and parameterized `ChatPromptTemplate` with `ChatGoogleGenerativeAI` and `StrOutputParser`, followed by regex fence stripping so output files contain clean executable SQL.
+- **Tool-Calling LLM**: A `SystemMessage` rulebook and parameterized `ChatPromptTemplate` drive `ChatGoogleGenerativeAI` with six bound tools ([`src/modle/llm_tools.py`](src/modle/llm_tools.py)). The model looks up real table schemas, type and function mappings, and date formats, checks the source for unsupported Hive features, and validates its own draft before answering. Code fences are then stripped so output files contain clean executable SQL.
 - **Structured Terminal + File Observability**: Custom logging module ([`src/logger.py`](src/logger.py)) prints active step banners, concise state summaries, and execution timings to the terminal (`INFO+`) while persisting full untruncated state snapshots and debug traces to timestamped `.txt` files in `logs/` (`DEBUG+`).
 
 ---
@@ -25,6 +25,7 @@ The conversion lifecycle is compiled in [`src/main.py`](src/main.py) using nodes
 flowchart LR
     S(["START"]) --> R["read_code<br/>(ConverterAgent.read_file)"]
     R --> C["convert_code<br/>(ConverterAgent.convert)"]
+    C <-.->|"tool calls"| T[["llm_tools<br/>(6 tools)"]]
     C --> V["validate_code<br/>(ConverterAgent.validate)"]
     V -->|"is_valid == True (write_file)"| W["write_code<br/>(ConverterAgent.write_file)"]
     V -->|"retry_count < MAX_RETRIES (retry)"| RT["retry<br/>(ConverterAgent.retry)"]
@@ -73,7 +74,8 @@ Agentic-AI-code-converter/
     │   └── graph.py                            # ConverterAgent nodes, prompt loader, fence stripper & router
     ├── modle/
     │   ├── __init__.py
-    │   └── llm.py                              # GeminiModel wrapper around ChatGoogleGenerativeAI
+    │   ├── llm.py                              # GeminiModel wrapper: tool binding + tool-calling loop
+    │   └── llm_tools.py                        # LangChain tools the model can call during conversion
     ├── prompts/
     │   └── hive_to_bq.md                       # System prompt with Core Rules & dialect conversion tables
     ├── original_code/
@@ -91,7 +93,8 @@ Agentic-AI-code-converter/
 | [`src/validator.py`](src/validator.py) | Multi-layer SQL validator (`validate_hive_to_bq`) checking lexical balance, leftover HiveQL syntax/functions, BigQuery dialect rules, function arities, DDL types/partitioning, transaction pairing, completeness, and optional `sqlglot` AST parsing. |
 | [`src/graph/state.py`](src/graph/state.py) | Defines the `ConverterState` `TypedDict` contract shared across all LangGraph nodes. |
 | [`src/graph/graph.py`](src/graph/graph.py) | Implements `ConverterAgent` (`read_file`, `convert`, `validate`, `retry`, `write_file`, `route_after_validation`) plus helpers (`load_prompt`, `strip_code_fences`, `build_initial_state`, `_finalize_step`). Uses `SystemMessage` so template braces in the Markdown prompt are not interpreted as placeholders. |
-| [`src/modle/llm.py`](src/modle/llm.py) | Loads `.env` via `python-dotenv`, validates `GEMINI_API_KEY`, and initializes `ChatGoogleGenerativeAI` (`model="gemini-4-hydrogen"`, `temperature=0`, `max_retries=2`). |
+| [`src/modle/llm.py`](src/modle/llm.py) | Loads `.env` via `python-dotenv`, validates `GEMINI_API_KEY`, and initializes `ChatGoogleGenerativeAI` (`model="gemini-4-hydrogen"`, `temperature=0`, `max_retries=2`). Binds the tools and provides `generate_with_tools()`, which runs model → tool → model rounds (max 8) until a final answer. `get_model()` still returns the plain model. |
+| [`src/modle/llm_tools.py`](src/modle/llm_tools.py) | Tools exposed to the model: `get_table_schema` (parses `CREATE TABLE` in `src/original_code/`), `map_hive_type`, `lookup_function_mapping`, `convert_date_format`, `check_unsupported_features` (line-numbered Hive constructs) and `validate_bigquery_sql` (wraps the validator). Collected in `ALL_TOOLS`. |
 | [`src/prompts/hive_to_bq.md`](src/prompts/hive_to_bq.md) | Comprehensive SQL migration specification covering HiveQL → BigQuery types, syntax, semantic edge cases, format strings, and additional dialect pairs (Teradata, Oracle, SQL Server, Redshift/Postgres, Snowflake, Spark SQL). |
 | [`src/original_code/sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) | Representative HiveQL workload featuring `SET` properties, partitioned ORC DDL, dynamic-partition `INSERT OVERWRITE`, `NVL`, `collect_set`, `get_json_object`, window functions, `DISTRIBUTE BY`/`SORT BY`, and `LATERAL VIEW explode`. |
 | [`src/converted_code/sample_sales_pipeline_converted_bq.sql`](src/converted_code/sample_sales_pipeline_converted_bq.sql) | Converted BigQuery Standard SQL output with `-- CONVERTED:` explanations and `-- TODO(REVIEW):` markers for BigQuery-specific differences (e.g., `STRING` partition columns, UTC timezone behavior). |

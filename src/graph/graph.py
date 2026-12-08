@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 from langchain_core.messages import SystemMessage
-from langchain_core.output_parsers import StrOutputParser
 from langchain_core.prompts import ChatPromptTemplate
 
 from modle.llm import GeminiModel
@@ -75,13 +74,15 @@ def _finalize_step(step_name: str, state: ConverterState, updates: dict) -> dict
 class ConverterAgent:
     """Agent responsible for converting Hive SQL to BigQuery SQL.
 
-    The LLM, prompt and chain are built once here and reused by every node.
-    State is owned by the graph, not by this class.
+    The LLM (with converter tools bound) and prompt are built once here and
+    reused by every node. State is owned by the graph, not by this class.
     """
 
     def __init__(self) -> None:
         logger.info("Initializing ConverterAgent (prompt=%s, max_retries=%d)", PROMPT_FILE, MAX_RETRIES)
-        self.llm = GeminiModel().get_model()  # must be a LangChain chat model
+        # The model can call the tools in modle/llm_tools.py (table schemas, type and
+        # function mappings, feature checks, validation) before giving its answer.
+        self.gemini = GeminiModel()
         system_rules = load_prompt(PROMPT_FILE)
         # Rules go in as a SystemMessage so braces in the .md are NOT parsed
         # as template variables. Only the human message has a placeholder.
@@ -92,7 +93,6 @@ class ConverterAgent:
                 "Convert the following Hive SQL to BigQuery:{retry_context}\n\n{hive_sql}",
             ),
         ])
-        self.conversion_chain = self.prompt | self.llm | StrOutputParser()
         logger.info("ConverterAgent initialized successfully")
 
     # ------------------------------------------------------------------
@@ -136,13 +136,16 @@ class ConverterAgent:
                 )
 
             logger.info(
-                "Invoking LLM conversion chain (%d input chars)",
+                "Invoking LLM with tools (%d input chars)",
                 len(state["original_sql"]),
             )
-            llm_output = self.conversion_chain.invoke(
+            messages = self.prompt.invoke(
                 {"hive_sql": state["original_sql"], "retry_context": retry_context}
             )
+            llm_output = self.gemini.generate_with_tools(messages)
             converted_sql = strip_code_fences(llm_output)
+            if not converted_sql:
+                raise ValueError("LLM returned no SQL (empty final response)")
             elapsed = time.perf_counter() - start
             logger.info(
                 "Conversion succeeded in %.2fs (%d output chars)",

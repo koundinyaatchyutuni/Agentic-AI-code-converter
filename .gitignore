@@ -3,3 +3,4 @@ codeConverterVENV
 logs
 .agents
 skills-lock.json
+.vscode
