@@ -1,4 +1,4 @@
--- CONVERTED: Removed Hive session settings (hive.exec.dynamic.partition, hive.exec.dynamic.partition.mode, hive.mapred.mode); not applicable in BigQuery.
+-- CONVERTED: Removed Hive session settings (SET hive.exec.dynamic.partition, SET hive.exec.dynamic.partition.mode, SET hive.mapred.mode); not applicable in BigQuery.
 
 WITH
 -- 1. Normalize raw customer records and retain the latest version.
@@ -6,19 +6,20 @@ customer_ranked AS (
     SELECT
         c.customer_id,
         UPPER(TRIM(c.email)) AS normalized_email,
-        -- TODO(REVIEW): BigQuery INITCAP splits words on whitespace and punctuation by default, whereas Hive INITCAP splits on whitespace only. Pass explicit whitespace delimiters if needed.
-        INITCAP(TRIM(c.first_name)) AS first_name,
-        INITCAP(TRIM(c.last_name)) AS last_name,
+        -- CONVERTED: Specified whitespace delimiters in INITCAP to match Hive whitespace-only word splitting.
+        INITCAP(TRIM(c.first_name), ' \t\n\r\f\v') AS first_name,
+        INITCAP(TRIM(c.last_name), ' \t\n\r\f\v') AS last_name,
         IFNULL(c.customer_segment, 'UNCLASSIFIED') AS customer_segment,
         IFNULL(c.country_code, 'UNKNOWN') AS country_code,
-        -- CONVERTED: Hive TIMESTAMP (no timezone) mapped to DATETIME with SAFE_CAST to preserve NULL-on-error semantics.
+        -- CONVERTED: Hive TIMESTAMP (no TZ) mapped to DATETIME with SAFE_CAST to return NULL on invalid input.
+        -- TODO(REVIEW): Confirm whether raw timestamps are UTC-based (use TIMESTAMP) or timezone-naive (DATETIME).
         SAFE_CAST(c.created_at AS DATETIME) AS customer_created_at,
         c.updated_at,
         ROW_NUMBER() OVER (
             PARTITION BY c.customer_id
             ORDER BY c.updated_at DESC, c.ingestion_ts DESC
         ) AS customer_rn
-    FROM `{{project}}.raw_ecommerce.customers` AS c
+    FROM `{{PROJECT_ID}}.raw_ecommerce.customers` AS c
     WHERE c.customer_id IS NOT NULL
       AND COALESCE(c.is_deleted, 0) = 0
 ),
@@ -43,8 +44,11 @@ order_ranked AS (
         o.customer_id,
         o.order_status,
         UPPER(IFNULL(o.currency_code, 'USD')) AS currency_code,
+        -- CONVERTED: Hive TIMESTAMP mapped to DATETIME with SAFE_CAST.
         SAFE_CAST(o.order_ts AS DATETIME) AS order_ts,
+        -- CONVERTED: Hive TO_DATE replaced with DATE(SAFE_CAST(... AS DATETIME)) to handle both string and timestamp inputs.
         DATE(SAFE_CAST(o.order_ts AS DATETIME)) AS order_date,
+        -- CONVERTED: Used NUMERIC '0.00' fallback to avoid unintended coercion of NUMERIC columns to FLOAT64.
         IFNULL(o.shipping_amount, NUMERIC '0.00') AS shipping_amount,
         IFNULL(o.discount_amount, NUMERIC '0.00') AS discount_amount,
         IFNULL(o.tax_amount, NUMERIC '0.00') AS tax_amount,
@@ -53,10 +57,10 @@ order_ranked AS (
             PARTITION BY o.order_id
             ORDER BY o.updated_at DESC, o.ingestion_ts DESC
         ) AS order_rn
-    FROM `{{project}}.raw_ecommerce.orders` AS o
+    FROM `{{PROJECT_ID}}.raw_ecommerce.orders` AS o
     WHERE o.order_id IS NOT NULL
-      -- TODO(REVIEW): Verify source column type of o.order_ts; wrapping in SAFE_CAST may bypass partition pruning if o.order_ts is a partitioned DATE/TIMESTAMP column.
-      AND SAFE_CAST(o.order_ts AS DATETIME) >= DATETIME(DATE_ADD(CURRENT_DATE(), INTERVAL -12 MONTH))
+      -- CONVERTED: Replaced ADD_MONTHS(CURRENT_DATE, -12) with DATE_ADD and explicit DATETIME casts.
+      AND SAFE_CAST(o.order_ts AS DATETIME) >= CAST(DATE_ADD(CURRENT_DATE(), INTERVAL -12 MONTH) AS DATETIME)
 ),
 orders AS (
     SELECT
@@ -83,10 +87,10 @@ order_items_exploded AS (
         item.product_name,
         item.category,
         SAFE_CAST(item.quantity AS INT64) AS quantity,
-        SAFE_CAST(item.unit_price AS NUMERIC(18, 2)) AS unit_price,
-        IFNULL(SAFE_CAST(item.item_discount AS NUMERIC(18, 2)), NUMERIC '0.00')
+        SAFE_CAST(item.unit_price AS NUMERIC) AS unit_price,
+        IFNULL(SAFE_CAST(item.item_discount AS NUMERIC), NUMERIC '0.00')
             AS item_discount
-    FROM `{{project}}.raw_ecommerce.order_items` AS oi
+    FROM `{{PROJECT_ID}}.raw_ecommerce.order_items` AS oi
     CROSS JOIN UNNEST(oi.items) AS item
     WHERE oi.order_id IS NOT NULL
 ),
@@ -120,11 +124,16 @@ order_item_summary AS (
                 WHEN category = 'Fashion' THEN net_item_amount
                 ELSE 0
             END) AS fashion_amount,
-        -- CONVERTED: IFNULL(..., []) ensures empty array instead of NULL when all category values are NULL, matching Hive COLLECT_SET.
-        IFNULL(ARRAY_AGG(DISTINCT category IGNORE NULLS), []) AS purchased_categories,
-        ARRAY_TO_STRING(
-            IFNULL(ARRAY_AGG(DISTINCT category IGNORE NULLS ORDER BY category), []),
-            '|'
+        -- CONVERTED: Hive COLLECT_SET drops NULLs; mapped to ARRAY_AGG(DISTINCT ... IGNORE NULLS).
+        -- TODO(REVIEW): If all categories in an order are NULL, Hive COLLECT_SET returns [] whereas BigQuery ARRAY_AGG returns NULL.
+        ARRAY_AGG(DISTINCT category IGNORE NULLS) AS purchased_categories,
+        -- CONVERTED: Replaced CONCAT_WS('|', SORT_ARRAY(COLLECT_SET(...))) with IFNULL(ARRAY_TO_STRING(ARRAY_AGG(... ORDER BY ...), '|'), '').
+        IFNULL(
+            ARRAY_TO_STRING(
+                ARRAY_AGG(DISTINCT category IGNORE NULLS ORDER BY category),
+                '|'
+            ),
+            ''
         ) AS category_list
     FROM item_amounts
     GROUP BY order_id
@@ -137,13 +146,13 @@ payment_ranked AS (
         p.order_id,
         p.payment_method,
         p.payment_status,
-        SAFE_CAST(p.amount AS NUMERIC(18, 2)) AS payment_amount,
+        SAFE_CAST(p.amount AS NUMERIC) AS payment_amount,
         p.payment_ts,
         ROW_NUMBER() OVER (
             PARTITION BY p.order_id
             ORDER BY p.payment_ts DESC, p.ingestion_ts DESC
         ) AS payment_rn
-    FROM `{{project}}.raw_ecommerce.payments` AS p
+    FROM `{{PROJECT_ID}}.raw_ecommerce.payments` AS p
     WHERE p.payment_status IN ('CAPTURED', 'SETTLED')
 ),
 payments AS (
@@ -160,10 +169,10 @@ payments AS (
 refunds AS (
     SELECT
         r.order_id,
-        SUM(SAFE_CAST(r.refund_amount AS NUMERIC(18, 2))) AS total_refund_amount,
+        SUM(SAFE_CAST(r.refund_amount AS NUMERIC)) AS total_refund_amount,
         COUNT(DISTINCT r.refund_id) AS refund_count,
         MAX(r.refund_ts) AS latest_refund_ts
-    FROM `{{project}}.raw_ecommerce.refunds` AS r
+    FROM `{{PROJECT_ID}}.raw_ecommerce.refunds` AS r
     WHERE r.refund_status = 'COMPLETED'
     GROUP BY r.order_id
 ),
@@ -183,9 +192,8 @@ support_summary AS (
                 ELSE NULL
             END
         ) AS avg_resolution_hours
-    FROM `{{project}}.raw_ecommerce.support_tickets` AS s
-    -- TODO(REVIEW): Verify source column type of s.created_at; wrapping in SAFE_CAST may bypass partition pruning if s.created_at is partitioned.
-    WHERE SAFE_CAST(s.created_at AS DATETIME) >= DATETIME(DATE_ADD(CURRENT_DATE(), INTERVAL -12 MONTH))
+    FROM `{{PROJECT_ID}}.raw_ecommerce.support_tickets` AS s
+    WHERE SAFE_CAST(s.created_at AS DATETIME) >= CAST(DATE_ADD(CURRENT_DATE(), INTERVAL -12 MONTH) AS DATETIME)
     GROUP BY s.customer_id
 ),
 
@@ -239,7 +247,7 @@ order_metrics AS (
         oe.*,
         GREATEST(
             gross_order_amount - total_refund_amount,
-            SAFE_CAST(0 AS NUMERIC(18, 2))
+            NUMERIC '0'
         ) AS net_order_amount,
         DATE_DIFF(CURRENT_DATE(), DATE(order_ts), DAY) AS order_age_days,
         EXTRACT(MONTH FROM order_ts) AS order_month,
@@ -360,6 +368,7 @@ final_customer_metrics AS (
                 THEN 'ONE_TIME'
             ELSE 'REGULAR'
         END AS customer_type,
+        -- CONVERTED: Used SAFE_DIVIDE and parameterized NUMERIC(10, 4) with SAFE_CAST to preserve Hive DECIMAL(10, 4) and NULL-on-overflow/zero semantics.
         IFNULL(
             SAFE_CAST(
                 SAFE_DIVIDE(
@@ -402,8 +411,10 @@ SELECT
     customer_activity_status,
     customer_type,
     refund_rate,
+    -- CONVERTED: Mapped CURRENT_TIMESTAMP and DATE_FORMAT to CURRENT_DATETIME() / FORMAT_DATETIME (UTC).
     FORMAT_DATETIME('%Y-%m-%d %H:%M:%S', CURRENT_DATETIME())
         AS pipeline_run_ts,
+    -- CONVERTED: Mapped FROM_UNIXTIME(UNIX_TIMESTAMP()) to FORMAT_TIMESTAMP with TIMESTAMP_SECONDS(UNIX_SECONDS(CURRENT_TIMESTAMP())) (UTC).
     FORMAT_TIMESTAMP(
         '%Y-%m-%d %H:%M:%S',
         TIMESTAMP_SECONDS(UNIX_SECONDS(CURRENT_TIMESTAMP()))
@@ -411,5 +422,6 @@ SELECT
 FROM final_customer_metrics
 WHERE lifetime_order_count > 0
   AND customer_id IS NOT NULL
--- CONVERTED: Replaced Hive DISTRIBUTE BY / SORT BY with ORDER BY to preserve per-country sorted output. Remove if downstream ordering is not required.
+-- CONVERTED: Hive DISTRIBUTE BY ... SORT BY ... replaced with global ORDER BY.
+-- TODO(REVIEW): Hive DISTRIBUTE BY ... SORT BY ... only sorts within each reducer; remove ORDER BY if global result ordering is not required.
 ORDER BY country_code, lifetime_net_revenue DESC;

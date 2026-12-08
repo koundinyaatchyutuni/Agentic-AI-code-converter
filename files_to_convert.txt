@@ -1,0 +1,12 @@
+# One Hive SQL file name per line (relative to src/original_code/).
+# Lines starting with '#' are ignored.
+# Usage: python src\main.py --list files_to_convert.txt
+customer_dim_scd2_merge.hql
+iot_sensor_multi_insert.hql
+finance_revenue_cube.hql
+hr_employee_skills_explode.hql
+
+# Earlier test batch:
+# web_clickstream_sessionization.hql
+# inventory_snapshot_reconciliation.hql
+# marketing_campaign_attribution.hql

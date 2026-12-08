@@ -58,6 +58,7 @@ def build_initial_state(file_name: str) -> ConverterState:
         file_name=file_name,
         original_sql="",
         converted_sql="",
+        conversion_error=None,
         validation_error=None,
         retry_count=0,
         is_valid=False,

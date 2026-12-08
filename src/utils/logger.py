@@ -88,11 +88,11 @@ def setup_logger(
     project_logger.propagate = False
 
     console_formatter = _ShortNameFormatter(
-        fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        fmt="%(asctime)s | %(levelname)-8s | %(threadName)s | %(name)s | %(message)s",
         datefmt="%H:%M:%S",
     )
     file_formatter = _ShortNameFormatter(
-        fmt="%(asctime)s | %(levelname)-8s | %(name)s | %(funcName)s:%(lineno)d | %(message)s",
+        fmt="%(asctime)s | %(levelname)-8s | %(threadName)s | %(name)s | %(funcName)s:%(lineno)d | %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
 

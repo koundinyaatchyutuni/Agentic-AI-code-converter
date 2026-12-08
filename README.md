@@ -139,10 +139,20 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
    ```powershell
    .\codeConverterVENV\Scripts\python.exe src\main.py
    ```
+   With no arguments every `*.hql` file in `src/original_code/` is converted, 4 files in parallel. To pick files:
+   ```powershell
+   # specific files
+   .\codeConverterVENV\Scripts\python.exe src\main.py a.hql b.hql c.hql d.hql e.hql
+   # names listed in a text file (one per line, '#' for comments)
+   .\codeConverterVENV\Scripts\python.exe src\main.py --list files_to_convert.txt
+   # change parallelism (lower it if you hit Gemini rate limits)
+   .\codeConverterVENV\Scripts\python.exe src\main.py --workers 8
+   ```
+   Missing or duplicate names are skipped with a warning. A failing file never stops the rest of the batch, and a summary table is logged at the end.
 
 4. **Inspect outputs**:
    - Converted BigQuery SQL: `src/converted_code/<filename>_converted_bq.sql`
-   - Execution log: `logs/<filename>_YYYYMMDD_HHMMSS.txt`
+   - Execution log: `logs/batch_YYYYMMDD_HHMMSS.txt` (one per run; each line is tagged with the file it belongs to)
 
 ### Example Terminal Log Output
 

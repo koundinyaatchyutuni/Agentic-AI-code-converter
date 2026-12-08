@@ -1,7 +1,6 @@
-# from typing import TypedDict
-from pydantic import BaseModel
+from typing import TypedDict
 
-class ConverterState(BaseModel):
+class ConverterState(TypedDict):
     """
     Shared state for the Hive-to-BigQuery conversion graph.
 
