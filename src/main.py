@@ -8,6 +8,7 @@ from langgraph.graph import END, START, StateGraph
 
 from graph.graph import INPUT_DIR, ConverterAgent, build_initial_state
 from graph.state import ConverterState
+from utils.github_mcp import GitHubMCPError, download_from_github, parse_repo_spec
 from utils.input_files import get_input_files
 from utils.logger import close_logger, get_logger, log_state, setup_logger
 
@@ -131,7 +132,41 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_WORKERS,
         help=f"Number of files converted in parallel (default: {DEFAULT_WORKERS}).",
     )
-    return parser.parse_args(argv)
+    github = parser.add_argument_group(
+        "GitHub source (via the GitHub MCP server)",
+        "Download matching files from a GitHub repository, then convert them. "
+        "Needs GITHUB_PERSONAL_ACCESS_TOKEN in .env.",
+    )
+    github.add_argument(
+        "-g",
+        "--github",
+        metavar="REPO",
+        help="OWNER/REPO, OWNER/REPO@REF, or a github.com/OWNER/REPO/tree/REF/PATH URL.",
+    )
+    github.add_argument("--ref", help="Branch, tag or commit SHA (default: the repo's default branch).")
+    github.add_argument(
+        "--path",
+        dest="repo_path",
+        help="Folder or file inside the repository (default: repository root).",
+    )
+    github.add_argument(
+        "--no-recursive",
+        dest="recursive",
+        action="store_false",
+        help="Only read the given folder, not its subfolders.",
+    )
+    github.add_argument(
+        "--max-files",
+        type=int,
+        default=200,
+        help="Maximum number of files to download (default: 200).",
+    )
+    args = parser.parse_args(argv)
+    if args.github and (args.files or args.list_file):
+        parser.error("--github cannot be combined with file names or --list")
+    if not args.github and (args.ref or args.repo_path):
+        parser.error("--ref and --path require --github")
+    return args
 
 
 def main(argv: list[str] | None = None) -> dict[str, dict]:
@@ -141,9 +176,27 @@ def main(argv: list[str] | None = None) -> dict[str, dict]:
     logger = get_logger("main")
 
     try:
+        requested = args.files
+        if args.github:
+            spec = parse_repo_spec(args.github, ref=args.ref, path=args.repo_path)
+            try:
+                requested = download_from_github(
+                    spec,
+                    INPUT_DIR,
+                    pattern=args.pattern,
+                    recursive=args.recursive,
+                    max_files=args.max_files,
+                )
+            except (GitHubMCPError, ValueError) as exc:
+                logger.error("Could not fetch files from GitHub: %s", exc)
+                return {}
+            if not requested:
+                logger.error("No files matching '%s' found in %s", args.pattern, spec.slug)
+                return {}
+
         file_names = get_input_files(
             INPUT_DIR,
-            file_names=args.files,
+            file_names=requested,
             list_file=args.list_file,
             pattern=args.pattern,
         )

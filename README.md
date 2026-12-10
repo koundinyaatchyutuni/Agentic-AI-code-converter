@@ -10,6 +10,7 @@ Instead of naive text replacement, the system orchestrates file ingestion, rule-
 
 - **Stateful Agentic Workflow (`LangGraph`)**: Modeled as a `StateGraph` backed by a strongly typed `ConverterState` (`TypedDict`). Every node is pure with respect to state ownership—receiving the current state and returning only partial updates merged by LangGraph.
 - **Semantic-Preserving SQL Prompt Engineering**: Driven by a comprehensive dialect specification ([`src/prompts/hive_to_bq.md`](src/prompts/hive_to_bq.md)) enforcing BigQuery-safe semantics (`SAFE_CAST`, `SAFE_DIVIDE`, `IFNULL`, `ARRAY_AGG(... IGNORE NULLS)`, `UNNEST`, transactional `DELETE`/`INSERT` for `INSERT OVERWRITE`, and `-- CONVERTED:` / `-- TODO(REVIEW):` audit comments).
+- **GitHub Source via MCP**: `--github owner/repo` connects to GitHub's hosted MCP server (read-only `repos` toolset) through the official `mcp` Python SDK, walks the repository with `get_file_contents`, downloads matching `.hql` files and feeds them into the same conversion graph ([`src/utils/github_mcp.py`](src/utils/github_mcp.py)).
 - **Tool-Calling LLM**: A `SystemMessage` rulebook and parameterized `ChatPromptTemplate` drive `ChatGoogleGenerativeAI` with six bound tools ([`src/modle/llm_tools.py`](src/modle/llm_tools.py)). The model looks up real table schemas, type and function mappings, and date formats, checks the source for unsupported Hive features, and validates its own draft before answering. Code fences are then stripped so output files contain clean executable SQL.
 - **Structured Terminal + File Observability**: Custom logging module ([`src/logger.py`](src/logger.py)) prints active step banners, concise state summaries, and execution timings to the terminal (`INFO+`) while persisting full untruncated state snapshots and debug traces to timestamped `.txt` files in `logs/` (`DEBUG+`).
 
@@ -76,10 +77,14 @@ Agentic-AI-code-converter/
     │   ├── __init__.py
     │   ├── llm.py                              # GeminiModel wrapper: tool binding + tool-calling loop
     │   └── llm_tools.py                        # LangChain tools the model can call during conversion
+    ├── utils/
+    │   ├── github_mcp.py                       # GitHub MCP client: fetches .hql files from a repository
+    │   └── input_files.py                      # Resolves input files from CLI args, list file or glob
     ├── prompts/
     │   └── hive_to_bq.md                       # System prompt with Core Rules & dialect conversion tables
     ├── original_code/
-    │   └── sample_sales_pipeline.hql           # Sample HiveQL ETL pipeline (DDL, INSERT OVERWRITE, CTEs, LATERAL VIEW)
+    │   ├── sample_sales_pipeline.hql           # Sample HiveQL ETL pipeline (DDL, INSERT OVERWRITE, CTEs, LATERAL VIEW)
+    │   └── github/<owner>__<repo>/...          # Files downloaded with --github (repo folder layout kept)
     └── converted_code/
         └── sample_sales_pipeline_converted_bq.sql  # Generated BigQuery Standard SQL output
 ```
@@ -94,6 +99,7 @@ Agentic-AI-code-converter/
 | [`src/graph/state.py`](src/graph/state.py) | Defines the `ConverterState` `TypedDict` contract shared across all LangGraph nodes. |
 | [`src/graph/graph.py`](src/graph/graph.py) | Implements `ConverterAgent` (`read_file`, `convert`, `validate`, `retry`, `write_file`, `route_after_validation`) plus helpers (`load_prompt`, `strip_code_fences`, `build_initial_state`, `_finalize_step`). Uses `SystemMessage` so template braces in the Markdown prompt are not interpreted as placeholders. |
 | [`src/modle/llm.py`](src/modle/llm.py) | Loads `.env` via `python-dotenv`, validates `GEMINI_API_KEY`, and initializes `ChatGoogleGenerativeAI` (`model="gemini-4-hydrogen"`, `temperature=0`, `max_retries=2`). Binds the tools and provides `generate_with_tools()`, which runs model → tool → model rounds (max 8) until a final answer. `get_model()` still returns the plain model. |
+| [`src/utils/github_mcp.py`](src/utils/github_mcp.py) | GitHub source. `parse_repo_spec` accepts `owner/repo`, `owner/repo@ref` or a github.com URL; `GitHubMCPSource` connects to `https://api.githubcopilot.com/mcp/x/repos/readonly` with the token from `.env`, lists folders and downloads files with `get_file_contents`; `download_from_github` saves them under `src/original_code/github/<owner>__<repo>/`. Files over 1 MB, binary files and a non-existent `--ref` are reported instead of silently converted. |
 | [`src/modle/llm_tools.py`](src/modle/llm_tools.py) | Tools exposed to the model: `get_table_schema` (parses `CREATE TABLE` in `src/original_code/`), `map_hive_type`, `lookup_function_mapping`, `convert_date_format`, `check_unsupported_features` (line-numbered Hive constructs) and `validate_bigquery_sql` (wraps the validator). Collected in `ALL_TOOLS`. |
 | [`src/prompts/hive_to_bq.md`](src/prompts/hive_to_bq.md) | Comprehensive SQL migration specification covering HiveQL → BigQuery types, syntax, semantic edge cases, format strings, and additional dialect pairs (Teradata, Oracle, SQL Server, Redshift/Postgres, Snowflake, Spark SQL). |
 | [`src/original_code/sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) | Representative HiveQL workload featuring `SET` properties, partitioned ORC DDL, dynamic-partition `INSERT OVERWRITE`, `NVL`, `collect_set`, `get_json_object`, window functions, `DISTRIBUTE BY`/`SORT BY`, and `LATERAL VIEW explode`. |
@@ -123,6 +129,8 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
   - `langchain-core`
   - `langchain-google-genai`
   - `python-dotenv`
+  - `mcp` (only needed for `--github`)
+- For `--github`: a GitHub personal access token with read access to repository contents (classic token: `repo` scope for private repos; fine-grained token: **Contents: Read-only** on the repos you convert)
 
 ### Setup
 
@@ -136,6 +144,8 @@ From [`sample_sales_pipeline.hql`](src/original_code/sample_sales_pipeline.hql) 
 2. **Configure environment variables** in `.env` at the project root:
    ```env
    GEMINI_API_KEY=your_gemini_api_key_here
+   # Only needed for --github:
+   GITHUB_PERSONAL_ACCESS_TOKEN=your_github_token_here
    ```
 
 3. **Place input `.hql` files** in `src/original_code/`.
@@ -179,6 +189,24 @@ Then run:
 .\codeConverterVENV\Scripts\python.exe src\main.py --list files_to_convert.txt
 ```
 
+### 4. Convert `.hql` files straight from a GitHub repository (MCP)
+
+The converter connects to GitHub's MCP server, downloads every file matching `--pattern` (default `*.hql`), and converts them:
+
+```powershell
+# Whole repository, default branch
+.\codeConverterVENV\Scripts\python.exe src\main.py --github my-org/data-warehouse
+
+# One folder on a given branch (both forms are equivalent)
+.\codeConverterVENV\Scripts\python.exe src\main.py --github my-org/data-warehouse --ref develop --path etl/hive
+.\codeConverterVENV\Scripts\python.exe src\main.py --github https://github.com/my-org/data-warehouse/tree/develop/etl/hive
+
+# A single file, at a tag
+.\codeConverterVENV\Scripts\python.exe src\main.py --github my-org/data-warehouse@v2.1.0 --path etl/hive/orders.hql
+```
+
+Downloaded files are saved to `src/original_code/github/<owner>__<repo>/<repo path>` and the converted SQL to the same sub-folders under `src/converted_code/`, so files with the same name in different repo folders never overwrite each other. The connection uses the hosted endpoint `https://api.githubcopilot.com/mcp/x/repos/readonly`, which exposes only read-only repository tools; set `GITHUB_MCP_URL` in `.env` to use a different endpoint (e.g. GitHub Enterprise).
+
 ### Command-line options
 
 | Option | Default | Description |
@@ -187,13 +215,18 @@ Then run:
 | `-l`, `--list FILE` | – | Text file with one input file name per line. |
 | `-p`, `--pattern GLOB` | `*.hql` | Glob used to scan `src/original_code/` when no files or list are given. |
 | `-w`, `--workers N` | `4` | Number of files converted in parallel. Lower it if you hit Gemini rate limits. |
+| `-g`, `--github REPO` | – | `OWNER/REPO`, `OWNER/REPO@REF`, or a `github.com/OWNER/REPO/tree/REF/PATH` URL. Downloads matching files via the GitHub MCP server, then converts them. Cannot be combined with file names or `--list`. |
+| `--ref REF` | default branch | Branch, tag or 40-character commit SHA (with `--github`). |
+| `--path PATH` | repo root | Folder or single file inside the repository (with `--github`). |
+| `--no-recursive` | recursive | Only read the `--path` folder itself, not its sub-folders. |
+| `--max-files N` | `200` | Stop after this many matching files. |
 | `-h`, `--help` | – | Show usage. |
 
 How files are chosen: **command-line names → `--list` file → scan with `--pattern`**. Missing or duplicate names are skipped with a warning and do not stop the run.
 
 ### Outputs
 
-- **Converted SQL**: `src/converted_code/<file_stem>_converted_bq.sql`, written only when validation passes.
+- **Converted SQL**: `src/converted_code/<file_stem>_converted_bq.sql` (inputs in sub-folders, such as GitHub downloads, keep their sub-folder), written only when validation passes.
 - **Run log**: `src/logs/batch_YYYYMMDD_HHMMSS.txt`, one file per run. It holds the full untruncated state dumps and debug traces. Each line is tagged with the file it belongs to, so lines from files running in parallel can be told apart.
 - **Batch summary**: printed at the end of every run, with a per-file status (`completed`, `validation_failed`, `file_not_found`, `crashed`, …).
 
@@ -212,6 +245,10 @@ Search the converted files for `-- TODO(REVIEW):`. These comments mark spots whe
 | `Prompt file not found: ...hive_to_bq.md` | Restore `src/prompts/hive_to_bq.md` (`git restore src/prompts/hive_to_bq.md`). |
 | `No input files to process` | Check the names against `src/original_code/` and look for the `Skipping ...` warnings above it. |
 | 429 / rate-limit errors | Re-run with a lower `--workers`, e.g. `--workers 2`. |
+| `GitHub token not found` | Add `GITHUB_PERSONAL_ACCESS_TOKEN=...` to `.env`. |
+| `GitHub MCP request failed: ... 401/403` | The token is invalid or expired, or cannot read that repository (fine-grained tokens must list the repo with Contents: Read-only). |
+| `Ref '...' does not exist` | Check the branch/tag name in `--ref` or the URL. |
+| `Skipping ...: too large ... (>1 MB)` | The MCP server does not return files over 1 MB; download that file manually into `src/original_code/`. |
 
 ### Example Terminal Log Output
 

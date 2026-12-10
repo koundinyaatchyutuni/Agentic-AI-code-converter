@@ -213,10 +213,12 @@ class ConverterAgent:
     def write_file(self, state: ConverterState) -> dict:
         """Write the converted SQL to src/converted_code/."""
         log_step(logger, "write_code", f"writing output for {state['file_name']}")
-        output_name = Path(state["file_name"]).stem + OUTPUT_SUFFIX
-        output_path = OUTPUT_DIR / output_name
+        # Keep the input's sub-folder (e.g. github/<owner>__<repo>/...) so files
+        # with the same name from different folders do not overwrite each other.
+        source = Path(state["file_name"])
+        output_path = OUTPUT_DIR / source.parent / (source.stem + OUTPUT_SUFFIX)
         try:
-            OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+            output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_text(state["converted_sql"], encoding="utf-8")
             logger.info(
                 "Wrote converted SQL to %s (%d chars)",
